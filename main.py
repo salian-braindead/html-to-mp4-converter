@@ -841,49 +841,49 @@ def scan_captions_from_html(
 
 
 _EMOTION_PROSODY: dict[str, tuple[int, int, int]] = {
-    # Strong, clearly audible prosody shifts: mood -> (rate_pct, pitch_hz, volume_pct)
-    "calm":      (-10, -6, -4),
-    "emotional": (-22, -14, -10),
-    "happy":     (18, 18, 14),
-    "suspense":  (-20, -20, -8),
-    "tech":      (8, 4, 6),
-    "epic":      (10, 8, 22),
+    # Sweet-spot expressive prosody: clear neural voice with zero vocoder smearing
+    "calm":      (-6, -3, 0),
+    "emotional": (-15, -8, -5),
+    "happy":     (12, 10, 8),
+    "suspense":  (-14, -10, -4),
+    "tech":      (5, 2, 4),
+    "epic":      (6, 4, 14),
 }
 
-# FFmpeg audio tone-shaping chains (EQ + presence + subtle room/echo per emotion)
+# Clean studio vocal tone shaping (NO echo, NO lowpass muffling — keeps consonants razor sharp)
 _EMOTION_TONE_FILTERS: dict[str, str] = {
-    "suspense":  "bass=g=5:f=120,lowpass=f=3600,aecho=0.8:0.75:110:0.18",
-    "emotional": "bass=g=3:f=180,treble=g=-2:f=5000,aecho=0.8:0.8:70:0.14",
-    "happy":     "highpass=f=120,treble=g=4:f=4000",
-    "epic":      "bass=g=6:f=110,treble=g=3:f=3200,acompressor=threshold=0.2:ratio=3:attack=10:release=120,aecho=0.8:0.7:85:0.12",
-    "tech":      "highpass=f=110,treble=g=3:f=4500",
-    "calm":      "bass=g=2:f=160,lowpass=f=5200",
+    "suspense":  "highpass=f=85,equalizer=f=180:width_type=o:w=1.5:g=2,equalizer=f=3000:width_type=o:w=1.5:g=2.5,alimiter=limit=0.95",
+    "emotional": "highpass=f=85,equalizer=f=220:width_type=o:w=1.5:g=1.5,equalizer=f=3200:width_type=o:w=1.5:g=2,alimiter=limit=0.95",
+    "happy":     "highpass=f=100,equalizer=f=3500:width_type=o:w=1.5:g=3,treble=g=2:f=6000,alimiter=limit=0.95",
+    "epic":      "highpass=f=85,equalizer=f=150:width_type=o:w=1.5:g=2.5,equalizer=f=3200:width_type=o:w=1.5:g=3.5,acompressor=threshold=0.25:ratio=2.5:attack=12:release=140,alimiter=limit=0.95",
+    "tech":      "highpass=f=95,equalizer=f=3400:width_type=o:w=1.5:g=3,alimiter=limit=0.95",
+    "calm":      "highpass=f=85,equalizer=f=2800:width_type=o:w=1.5:g=1.5,alimiter=limit=0.95",
 }
 
 
 def detect_emotion_prosody(text: str, forced_mood: str = "auto") -> tuple[str, str, str, str]:
     """
-    Choose strongly expressive TTS prosody (rate, pitch, volume) matching the
-    situation and punctuation of a caption/script line.
+    Choose clear, natural, expressive TTS prosody (rate, pitch, volume) matching
+    the situation and punctuation of a caption/script line.
     Returns (mood, rate_str, pitch_str, volume_str).
     """
     mood = detect_script_mood(text) if forced_mood == "auto" else forced_mood
     rate_pct, pitch_hz, vol_pct = _EMOTION_PROSODY.get(mood, (0, 0, 0))
 
-    # Punctuation-driven expression
+    # Subtle punctuation-driven expression
     if "!" in text:
-        rate_pct += 6
-        pitch_hz += 8
-        vol_pct += 8
+        rate_pct += 4
+        pitch_hz += 4
+        vol_pct += 4
     elif "?" in text:
-        pitch_hz += 7
+        pitch_hz += 4
     if "..." in text or "…" in text:
-        rate_pct -= 8
-        pitch_hz -= 5
+        rate_pct -= 5
+        pitch_hz -= 3
 
-    rate_pct = max(-35, min(35, rate_pct))
-    pitch_hz = max(-30, min(30, pitch_hz))
-    vol_pct = max(-20, min(30, vol_pct))
+    rate_pct = max(-22, min(22, rate_pct))
+    pitch_hz = max(-16, min(16, pitch_hz))
+    vol_pct = max(-12, min(20, vol_pct))
 
     return mood, f"{rate_pct:+d}%", f"{pitch_hz:+d}Hz", f"{vol_pct:+d}%"
 
@@ -1196,7 +1196,7 @@ def _build_audio_filter(has_voice: bool, has_bgm: bool, bgm_volume: float) -> Op
             "-c:a",
             "aac",
             "-b:a",
-            "192k",
+            "256k",
             "-ar",
             "44100",
         ]
@@ -1214,7 +1214,7 @@ def _build_audio_filter(has_voice: bool, has_bgm: bool, bgm_volume: float) -> Op
             "-c:a",
             "aac",
             "-b:a",
-            "192k",
+            "256k",
             "-ar",
             "44100",
         ]
