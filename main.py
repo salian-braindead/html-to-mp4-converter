@@ -841,39 +841,49 @@ def scan_captions_from_html(
 
 
 _EMOTION_PROSODY: dict[str, tuple[int, int, int]] = {
-    # mood: (rate_pct, pitch_hz, volume_pct)
-    "calm": (-4, -1, 0),
-    "emotional": (-14, -5, -4),
-    "happy": (10, 6, 8),
-    "suspense": (-12, -8, -5),
-    "tech": (4, 1, 2),
-    "epic": (6, 3, 15),
+    # Strong, clearly audible prosody shifts: mood -> (rate_pct, pitch_hz, volume_pct)
+    "calm":      (-10, -6, -4),
+    "emotional": (-22, -14, -10),
+    "happy":     (18, 18, 14),
+    "suspense":  (-20, -20, -8),
+    "tech":      (8, 4, 6),
+    "epic":      (10, 8, 22),
+}
+
+# FFmpeg audio tone-shaping chains (EQ + presence + subtle room/echo per emotion)
+_EMOTION_TONE_FILTERS: dict[str, str] = {
+    "suspense":  "bass=g=5:f=120,lowpass=f=3600,aecho=0.8:0.75:110:0.18",
+    "emotional": "bass=g=3:f=180,treble=g=-2:f=5000,aecho=0.8:0.8:70:0.14",
+    "happy":     "highpass=f=120,treble=g=4:f=4000",
+    "epic":      "bass=g=6:f=110,treble=g=3:f=3200,acompressor=threshold=0.2:ratio=3:attack=10:release=120,aecho=0.8:0.7:85:0.12",
+    "tech":      "highpass=f=110,treble=g=3:f=4500",
+    "calm":      "bass=g=2:f=160,lowpass=f=5200",
 }
 
 
 def detect_emotion_prosody(text: str, forced_mood: str = "auto") -> tuple[str, str, str, str]:
     """
-    Choose expressive TTS prosody (rate, pitch, volume) matching the situation
-    and punctuation of a caption/script line.
+    Choose strongly expressive TTS prosody (rate, pitch, volume) matching the
+    situation and punctuation of a caption/script line.
     Returns (mood, rate_str, pitch_str, volume_str).
     """
     mood = detect_script_mood(text) if forced_mood == "auto" else forced_mood
     rate_pct, pitch_hz, vol_pct = _EMOTION_PROSODY.get(mood, (0, 0, 0))
 
-    # Subtle punctuation-driven expression
+    # Punctuation-driven expression
     if "!" in text:
-        rate_pct += 4
-        pitch_hz += 3
-        vol_pct += 5
+        rate_pct += 6
+        pitch_hz += 8
+        vol_pct += 8
     elif "?" in text:
-        pitch_hz += 3
+        pitch_hz += 7
     if "..." in text or "…" in text:
-        rate_pct -= 6
-        pitch_hz -= 2
+        rate_pct -= 8
+        pitch_hz -= 5
 
-    rate_pct = max(-25, min(25, rate_pct))
-    pitch_hz = max(-15, min(15, pitch_hz))
-    vol_pct = max(-15, min(20, vol_pct))
+    rate_pct = max(-35, min(35, rate_pct))
+    pitch_hz = max(-30, min(30, pitch_hz))
+    vol_pct = max(-20, min(30, vol_pct))
 
     return mood, f"{rate_pct:+d}%", f"{pitch_hz:+d}Hz", f"{vol_pct:+d}%"
 
@@ -988,13 +998,13 @@ def generate_synced_hindi_tts(
         slot_end = min(total_duration, max(cue_end + 0.15, next_start))
         slot_sec = max(0.35, slot_end - start_s)
 
-        mood, _, _, _ = detect_emotion_prosody(cue["text"])
+        mood, rate_s, pitch_s, vol_s = detect_emotion_prosody(cue["text"])
         if progress_callback:
             pct = 4.0 + ((idx + 1) / len(valid_cues)) * 3.0
             progress_callback(
                 pct,
                 "GENERATING VOICE",
-                f"Syncing caption {idx + 1}/{len(valid_cues)} ({start_s:.1f}s–{start_s + slot_sec:.1f}s, {mood})...",
+                f"Caption {idx + 1}/{len(valid_cues)} ({start_s:.1f}s–{start_s + slot_sec:.1f}s) • tone: {mood.upper()} ({rate_s}, {pitch_s})",
             )
 
         raw_mp3 = raw_results[idx]
@@ -1003,6 +1013,10 @@ def generate_synced_hindi_tts(
         fitted_wav = temp_dir / f"cue_fit_{idx:03d}.wav"
 
         filters: list[str] = []
+        tone_chain = _EMOTION_TONE_FILTERS.get(mood)
+        if tone_chain:
+            filters.append(tone_chain)
+
         if clip_dur > slot_sec * 1.03:
             # Speed up gently (capped at 1.85x so speech stays clear) then trim + tiny fade
             speed = min(1.85, clip_dur / slot_sec)
@@ -1010,7 +1024,7 @@ def generate_synced_hindi_tts(
             fade_start = max(0.0, slot_sec - 0.08)
             filters.append(f"atrim=0:{slot_sec:.3f}")
             filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.08")
-        else:
+        elif not filters:
             filters.append("anull")
 
         fit_cmd = [
