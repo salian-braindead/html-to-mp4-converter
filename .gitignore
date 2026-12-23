@@ -1,0 +1,26 @@
+# Virtual environment
+.venv/
+venv/
+
+# Bundled / downloaded runtimes (installed locally by setup.bat)
+browsers/
+ffmpeg/
+ms-playwright/
+
+# PyInstaller build outputs
+build/
+dist/
+*.spec
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Generated test videos & temp files
+*.mp4
+*.wav
+*.mp3
+*.log
+.DS_Store
+Thumbs.db

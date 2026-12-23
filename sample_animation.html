@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sample Animated HTML</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 45%, #1a243d 0%, #0d1117 65%, #07090d 100%);
+    font-family: "Segoe UI", Arial, sans-serif;
+    color: #f3f4f6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #bg-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+  }
+
+  .card {
+    position: relative;
+    z-index: 2;
+    text-align: center;
+    padding: 56px 72px;
+    border-radius: 28px;
+    background: rgba(17, 24, 39, 0.72);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  }
+
+  .ring-wrap {
+    width: 120px;
+    height: 120px;
+    margin: 0 auto 28px;
+    position: relative;
+  }
+
+  /* Pure CSS @keyframes rotation */
+  .ring {
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    border: 6px solid rgba(59, 130, 246, 0.2);
+    border-top-color: #3b82f6;
+    border-right-color: #60a5fa;
+    animation: spin 1.6s linear infinite;
+  }
+
+  /* Pure CSS @keyframes pulse */
+  .orb {
+    position: absolute;
+    inset: 28px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #3b82f6, #2563eb);
+    box-shadow: 0 0 32px rgba(59, 130, 246, 0.7);
+    animation: pulse 1.2s ease-in-out infinite alternate;
+  }
+
+  h1 {
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    margin-bottom: 10px;
+  }
+
+  .subtitle {
+    font-size: 20px;
+    color: #93c5fd;
+    margin-bottom: 26px;
+  }
+
+  .timer {
+    font-size: 30px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #60a5fa;
+    margin-bottom: 22px;
+  }
+
+  .bar-track {
+    width: 420px;
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    margin: 0 auto;
+  }
+
+  .bar-fill {
+    height: 100%;
+    width: 35%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #2563eb, #60a5fa);
+    animation: slideBar 2s ease-in-out infinite alternate;
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+
+  @keyframes pulse {
+    from { transform: scale(0.84); opacity: 0.75; }
+    to   { transform: scale(1.08); opacity: 1; }
+  }
+
+  @keyframes slideBar {
+    from { transform: translateX(0%); }
+    to   { transform: translateX(185%); }
+  }
+</style>
+</head>
+<body>
+  <canvas id="bg-canvas"></canvas>
+
+  <div class="card">
+    <div class="ring-wrap">
+      <div class="ring"></div>
+      <div class="orb"></div>
+    </div>
+    <h1>HTML to MP4</h1>
+    <div class="subtitle">CSS + JavaScript Animation Test</div>
+    <div class="timer" id="timer">0.00 s</div>
+    <div class="bar-track">
+      <div class="bar-fill"></div>
+    </div>
+  </div>
+
+  <script>
+    // JavaScript requestAnimationFrame canvas animation
+    const canvas = document.getElementById("bg-canvas");
+    const ctx = canvas.getContext("2d");
+    const timerEl = document.getElementById("timer");
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    const particles = Array.from({ length: 42 }, (_, i) => ({
+      angle: (i / 42) * Math.PI * 2,
+      radius: 180 + (i % 6) * 65,
+      speed: 0.45 + (i % 5) * 0.12,
+      size: 3 + (i % 4) * 1.6,
+    }));
+
+    const startTime = performance.now();
+
+    function draw(now) {
+      const elapsed = (now - startTime) / 1000;
+      timerEl.textContent = `${elapsed.toFixed(2)} s`;
+
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // Animated sine wave
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 12) {
+        const y = h * 0.5 + Math.sin(x * 0.006 + elapsed * 2.4) * 90;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = "rgba(59, 130, 246, 0.25)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Orbiting particles
+      const cx = w / 2;
+      const cy = h / 2;
+      for (const p of particles) {
+        const a = p.angle + elapsed * p.speed;
+        const x = cx + Math.cos(a) * p.radius;
+        const y = cy + Math.sin(a) * p.radius * 0.62;
+        ctx.beginPath();
+        ctx.arc(x, y, p.size, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(96, 165, 250, 0.65)";
+        ctx.fill();
+      }
+
+      requestAnimationFrame(draw);
+    }
+
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>
