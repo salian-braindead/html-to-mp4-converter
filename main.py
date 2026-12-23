@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import datetime
 import os
 import re
@@ -506,7 +507,7 @@ def detect_html_duration_and_captions(
     width: int = 1280,
     height: int = 720,
     max_duration: float = 180.0,
-    sample_interval_ms: int = 250,
+    sample_interval_ms: int = 350,
     progress_callback: Optional[Callable[[float, str, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> tuple[float, list[dict], str]:
@@ -570,6 +571,11 @@ def detect_html_duration_and_captions(
                 "--allow-file-access-from-files",
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",
+                "--disable-background-networking",
+                "--disable-extensions",
+                "--disable-sync",
+                "--mute-audio",
+                "--no-first-run",
             ],
         )
         try:
@@ -771,6 +777,11 @@ def scan_captions_from_html(
                 "--allow-file-access-from-files",
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",
+                "--disable-background-networking",
+                "--disable-extensions",
+                "--disable-sync",
+                "--mute-audio",
+                "--no-first-run",
             ],
         )
         try:
@@ -933,6 +944,38 @@ def generate_synced_hindi_tts(
         raise ValueError("No valid timed captions available for synced voiceover.")
 
     valid_cues.sort(key=lambda c: float(c["start"]))
+
+    # Synthesize all caption TTS clips in parallel for 2-4x faster processing
+    if progress_callback:
+        progress_callback(
+            2.5,
+            "GENERATING VOICE",
+            f"Synthesizing {len(valid_cues)} Hindi caption clip(s) in parallel...",
+        )
+
+    def _synth_one(item: tuple[int, dict]) -> tuple[int, Path]:
+        idx, cue = item
+        raw_mp3 = temp_dir / f"cue_raw_{idx:03d}.mp3"
+        mood, rate_s, pitch_s, vol_s = detect_emotion_prosody(cue["text"])
+        generate_hindi_tts(
+            cue["text"],
+            voice_id,
+            raw_mp3,
+            rate=rate_s,
+            pitch=pitch_s,
+            volume=vol_s,
+        )
+        return idx, raw_mp3
+
+    raw_results: dict[int, Path] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(valid_cues))) as pool:
+        futures = [pool.submit(_synth_one, (i, c)) for i, c in enumerate(valid_cues)]
+        for fut in concurrent.futures.as_completed(futures):
+            if cancel_event and cancel_event.is_set():
+                raise ConversionCancelled("Voiceover generation cancelled.")
+            idx, mp3_path = fut.result()
+            raw_results[idx] = mp3_path
+
     cue_files: list[tuple[int, Path]] = []
 
     for idx, cue in enumerate(valid_cues):
@@ -942,29 +985,19 @@ def generate_synced_hindi_tts(
         start_s = max(0.0, float(cue["start"]))
         next_start = float(valid_cues[idx + 1]["start"]) if idx + 1 < len(valid_cues) else total_duration
         cue_end = float(cue.get("end", next_start))
-        # Available window: until the next caption starts (and never past total video duration)
         slot_end = min(total_duration, max(cue_end + 0.15, next_start))
         slot_sec = max(0.35, slot_end - start_s)
 
-        mood, rate_s, pitch_s, vol_s = detect_emotion_prosody(cue["text"])
-
+        mood, _, _, _ = detect_emotion_prosody(cue["text"])
         if progress_callback:
-            pct = 2.0 + ((idx + 1) / len(valid_cues)) * 5.0
+            pct = 4.0 + ((idx + 1) / len(valid_cues)) * 3.0
             progress_callback(
                 pct,
                 "GENERATING VOICE",
                 f"Syncing caption {idx + 1}/{len(valid_cues)} ({start_s:.1f}s–{start_s + slot_sec:.1f}s, {mood})...",
             )
 
-        raw_mp3 = temp_dir / f"cue_raw_{idx:03d}.mp3"
-        generate_hindi_tts(
-            cue["text"],
-            voice_id,
-            raw_mp3,
-            rate=rate_s,
-            pitch=pitch_s,
-            volume=vol_s,
-        )
+        raw_mp3 = raw_results[idx]
 
         clip_dur = get_media_duration(raw_mp3) or slot_sec
         fitted_wav = temp_dir / f"cue_fit_{idx:03d}.wav"
@@ -1120,8 +1153,8 @@ def _detect_9x16_stage_box(browser, file_uri: str) -> Optional[dict]:
             "**/*",
             lambda r: r.abort() if is_external_network_url(r.request.url) else r.continue_(),
         )
-        pg.goto(file_uri, wait_until="load", timeout=30000)
-        pg.wait_for_timeout(150)
+        pg.goto(file_uri, wait_until="domcontentloaded", timeout=30000)
+        pg.wait_for_timeout(80)
         box = pg.evaluate(_DETECT_9X16_STAGE_JS)
         if box and box.get("width", 0) >= 180 and box.get("height", 0) >= 320:
             return {
@@ -1413,16 +1446,20 @@ def convert_html_to_mp4(
                     "--allow-file-access-from-files",
                     "--disable-background-timer-throttling",
                     "--disable-renderer-backgrounding",
+                    "--disable-background-networking",
+                    "--disable-extensions",
+                    "--disable-sync",
+                    "--mute-audio",
+                    "--no-first-run",
                 ],
             )
+            ffmpeg_proc: Optional[subprocess.Popen] = None
             try:
                 clip_box: Optional[dict] = None
                 vp_width, vp_height = width, height
                 dsf = 1.0
 
-                # Smart 9:16 screen scan: if user selected portrait 9:16, check whether the HTML
-                # contains a framed 9:16 stage inside a desktop screen and crop it at native DPI
-                # so there are zero sidebars and zero quality loss.
+                # Smart 9:16 screen scan: detect framed 9:16 stage and crop at crisp native DPI
                 if height > width:
                     report(13.0, "DETECTING 9:16 FRAME", "Scanning screen for 9:16 video region...")
                     found_box = _detect_9x16_stage_box(browser, file_uri)
@@ -1433,13 +1470,13 @@ def convert_html_to_mp4(
                         report(
                             13.5,
                             "DETECTING 9:16 FRAME",
-                            f"Found 9:16 frame ({found_box['width']}×{found_box['height']} @ x={found_box['x']}, y={found_box['y']}) — cropping at {dsf:.2f}× DPI",
+                            f"Found 9:16 frame ({found_box['width']}×{found_box['height']}) — cropping at {dsf:.2f}× DPI",
                         )
                     else:
                         report(
                             13.5,
                             "DETECTING 9:16 FRAME",
-                            f"Full-viewport 9:16 HTML detected — rendering natively at {width}×{height}",
+                            f"Full-viewport 9:16 HTML — rendering natively at {width}×{height}",
                         )
 
                 context = browser.new_context(
@@ -1474,6 +1511,66 @@ def convert_html_to_mp4(
                     }"""
                 )
 
+                # Start FFmpeg BEFORE frame capture and pipe JPEG frames directly over stdin!
+                # Encodes in parallel with Chromium and avoids all temp disk writes/reads.
+                cmd = [
+                    ffmpeg_exe,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "image2pipe",
+                    "-c:v",
+                    "mjpeg",
+                    "-framerate",
+                    str(fps),
+                    "-i",
+                    "-",
+                ]
+                if voice_path and voice_path.is_file():
+                    cmd.extend(["-i", str(voice_path)])
+                if bgm_path and bgm_path.is_file():
+                    cmd.extend(["-i", str(bgm_path)])
+
+                cmd.extend(
+                    [
+                        "-vf",
+                        f"scale={width}:{height}:flags=lanczos,format=yuv420p",
+                        "-color_range",
+                        "tv",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "16",
+                        "-threads",
+                        "0",
+                    ]
+                )
+
+                audio_args = _build_audio_filter(
+                    has_voice=bool(voice_path and voice_path.is_file()),
+                    has_bgm=bool(bgm_path and bgm_path.is_file()),
+                    bgm_volume=bgm_volume,
+                )
+                if audio_args:
+                    cmd.extend(audio_args)
+                    if voice_path:
+                        cmd.append("-shortest")
+
+                cmd.extend(["-movflags", "+faststart", str(output_path)])
+
+                ffmpeg_proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    creationflags=SUBPROCESS_FLAGS,
+                )
+                assert ffmpeg_proc.stdin is not None
+
                 for frame_idx in range(total_frames):
                     check_cancelled()
                     target_ms = frame_idx * frame_interval_ms
@@ -1486,112 +1583,50 @@ def convert_html_to_mp4(
 
                     page.evaluate(_SYNC_ANIMATIONS_JS, target_ms)
 
-                    frame_path = temp_dir / f"frame_{frame_idx:06d}.jpg"
                     shot_kwargs: dict = {
-                        "path": str(frame_path),
                         "type": "jpeg",
-                        "quality": 98,
+                        "quality": 92,
                         "animations": "allow",
                     }
                     if clip_box is not None:
                         shot_kwargs["clip"] = clip_box
-                    page.screenshot(**shot_kwargs)
+                    frame_bytes = page.screenshot(**shot_kwargs)
+                    ffmpeg_proc.stdin.write(frame_bytes)
 
-                    pct = 15.0 + ((frame_idx + 1) / total_frames) * 69.0
+                    pct = 15.0 + ((frame_idx + 1) / total_frames) * 80.0
                     report(
                         pct,
-                        "CAPTURING FRAMES",
-                        f"Capturing frame {frame_idx + 1} / {total_frames} ({int((frame_idx + 1) / total_frames * 100)}%)",
+                        "CAPTURING & ENCODING",
+                        f"Frame {frame_idx + 1} / {total_frames} ({int((frame_idx + 1) / total_frames * 100)}%)",
                     )
-            finally:
-                browser.close()
 
-        check_cancelled()
-        report(85.0, "ENCODING MP4", "Encoding H.264 MP4 with FFmpeg...")
-
-        input_pattern = str(temp_dir / "frame_%06d.jpg")
-        cmd = [
-            ffmpeg_exe,
-            "-y",
-            "-hide_banner",
-            "-framerate",
-            str(fps),
-            "-start_number",
-            "0",
-            "-i",
-            input_pattern,
-        ]
-        if voice_path and voice_path.is_file():
-            cmd.extend(["-i", str(voice_path)])
-        if bgm_path and bgm_path.is_file():
-            cmd.extend(["-i", str(bgm_path)])
-
-        cmd.extend(
-            [
-                "-vf",
-                f"scale={width}:{height}:flags=lanczos,format=yuv420p",
-                "-color_range",
-                "tv",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "15",
-            ]
-        )
-
-        audio_args = _build_audio_filter(
-            has_voice=bool(voice_path and voice_path.is_file()),
-            has_bgm=bool(bgm_path and bgm_path.is_file()),
-            bgm_volume=bgm_volume,
-        )
-        if audio_args:
-            cmd.extend(audio_args)
-            if voice_path:
-                cmd.append("-shortest")
-
-        cmd.extend(["-movflags", "+faststart", str(output_path)])
-
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=SUBPROCESS_FLAGS,
-        )
-
-        frame_re = re.compile(r"frame=\s*(\d+)")
-        stderr_lines: list[str] = []
-
-        assert process.stderr is not None
-        for line in process.stderr:
-            stderr_lines.append(line)
-            if cancel_event and cancel_event.is_set():
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                if output_path.exists():
+                report(96.0, "FINALIZING MP4", "Finalizing H.264 MP4 stream...")
+                ffmpeg_proc.stdin.close()
+                _, err_bytes = ffmpeg_proc.communicate()
+                if ffmpeg_proc.returncode != 0:
+                    err_text = (err_bytes or b"").decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"FFmpeg encoding failed (exit {ffmpeg_proc.returncode}):\n{err_text}")
+                ffmpeg_proc = None
+            except BaseException:
+                if ffmpeg_proc is not None and ffmpeg_proc.poll() is None:
                     try:
-                        output_path.unlink()
+                        if ffmpeg_proc.stdin:
+                            ffmpeg_proc.stdin.close()
                     except OSError:
                         pass
-                raise ConversionCancelled("Conversion cancelled by user.")
-
-            match = frame_re.search(line)
-            if match:
-                encoded = int(match.group(1))
-                enc_pct = 85.0 + min(1.0, encoded / total_frames) * 14.0
-                report(enc_pct, "ENCODING MP4", f"Encoding frame {min(encoded, total_frames)} / {total_frames}")
-
-        process.wait()
-        if process.returncode != 0:
-            err_tail = "".join(stderr_lines[-15:]).strip()
-            raise RuntimeError(f"FFmpeg encoding failed (exit {process.returncode}):\n{err_tail}")
+                    ffmpeg_proc.terminate()
+                    try:
+                        ffmpeg_proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        ffmpeg_proc.kill()
+                    if output_path.exists():
+                        try:
+                            output_path.unlink()
+                        except OSError:
+                            pass
+                raise
+            finally:
+                browser.close()
 
         if not output_path.is_file() or output_path.stat().st_size == 0:
             raise RuntimeError("FFmpeg finished, but output MP4 file is missing or empty.")
@@ -2333,7 +2368,7 @@ class HTMLToMP4App(tk.Tk):
         self.stage_var.set(stage)
         self.status_var.set(message)
 
-        is_frame_tick = message.startswith("Capturing frame ") or message.startswith("Encoding frame ")
+        is_frame_tick = message.startswith("Frame ") or message.startswith("Capturing frame ") or message.startswith("Encoding frame ")
         if is_frame_tick:
             if "1 /" in message or "25%)" in message or "50%)" in message or "75%)" in message or "100%)" in message:
                 self._append_log(message)
