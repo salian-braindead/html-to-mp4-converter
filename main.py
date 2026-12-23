@@ -66,15 +66,17 @@ COLORS = {
     "log_bg": "#07090D",
 }
 
+FIXED_WIDTH = 1080
+FIXED_HEIGHT = 1920
+FIXED_RES_LABEL = "9:16 HD (1080×1920)"
+
 RESOLUTIONS: dict[str, tuple[int, int]] = {
-    "720p (1280×720)": (1280, 720),
-    "1080p (1920×1080)": (1920, 1080),
-    "1440p (2560×1440)": (2560, 1440),
-    "4K (3840×2160)": (3840, 2160),
+    FIXED_RES_LABEL: (FIXED_WIDTH, FIXED_HEIGHT),
     "720p 9:16 (720×1280)": (720, 1280),
-    "1080p 9:16 (1080×1920)": (1080, 1920),
     "1440p 9:16 (1440×2560)": (1440, 2560),
     "4K 9:16 (2160×3840)": (2160, 3840),
+    "720p (1280×720)": (1280, 720),
+    "1080p (1920×1080)": (1920, 1080),
 }
 
 FPS_OPTIONS = ["24", "30", "60"]
@@ -1488,7 +1490,7 @@ def convert_html_to_mp4(
                     shot_kwargs: dict = {
                         "path": str(frame_path),
                         "type": "jpeg",
-                        "quality": 97,
+                        "quality": 98,
                         "animations": "allow",
                     }
                     if clip_box is not None:
@@ -1535,7 +1537,7 @@ def convert_html_to_mp4(
                 "-preset",
                 "medium",
                 "-crf",
-                "16",
+                "15",
             ]
         )
 
@@ -1662,7 +1664,7 @@ class HTMLToMP4App(tk.Tk):
         # Form state
         self.html_path_var = tk.StringVar()
         self.duration_var = tk.StringVar(value="Auto")
-        self.resolution_var = tk.StringVar(value="1080p 9:16 (1080×1920)")
+        self.resolution_var = tk.StringVar(value=FIXED_RES_LABEL)
         self.fps_var = tk.StringVar(value="30")
         self.output_dir_var = tk.StringVar(value=str(self._default_output_dir()))
         self.warning_var = tk.StringVar(value="")
@@ -2011,11 +2013,19 @@ class HTMLToMP4App(tk.Tk):
 
         res_col = tk.Frame(grid, bg=COLORS["surface"])
         res_col.grid(row=0, column=1, sticky="ew", padx=(0, 8))
-        tk.Label(res_col, text="Resolution", font=("Segoe UI", 8, "bold"), fg=COLORS["text_muted"], bg=COLORS["surface"]).pack(anchor="w", pady=(0, 3))
-        self.resolution_combo = ttk.Combobox(
-            res_col, textvariable=self.resolution_var, values=list(RESOLUTIONS.keys()), state="readonly", style="Dark.TCombobox", font=("Segoe UI", 9)
+        tk.Label(res_col, text="Output Ratio (Fixed)", font=("Segoe UI", 8, "bold"), fg=COLORS["text_muted"], bg=COLORS["surface"]).pack(anchor="w", pady=(0, 3))
+        self.resolution_badge = tk.Label(
+            res_col,
+            text=f"▮  {FIXED_RES_LABEL}",
+            font=("Segoe UI", 9, "bold"),
+            fg=COLORS["accent_light"],
+            bg=COLORS["accent_soft"],
+            padx=10,
+            pady=5,
+            highlightthickness=1,
+            highlightbackground=COLORS["accent"],
         )
-        self.resolution_combo.pack(fill="x")
+        self.resolution_badge.pack(fill="x")
 
         fps_col = tk.Frame(grid, bg=COLORS["surface"])
         fps_col.grid(row=0, column=2, sticky="ew")
@@ -2352,7 +2362,6 @@ class HTMLToMP4App(tk.Tk):
         self.select_html_btn.configure(state=state)
         self.duration_entry.configure(state=state)
         self.autodetect_btn.configure(state=state)
-        self.resolution_combo.configure(state="readonly" if enabled else "disabled")
         self.fps_combo.configure(state="readonly" if enabled else "disabled")
         self.output_entry.configure(state=state)
         self.select_out_btn.configure(state=state)
@@ -2649,8 +2658,8 @@ class HTMLToMP4App(tk.Tk):
                 messagebox.showerror(APP_NAME, "Duration must be a positive number (or 'Auto').")
                 return
 
-        res_key = self.resolution_var.get()
-        width, height = RESOLUTIONS[res_key]
+        res_key = FIXED_RES_LABEL
+        width, height = FIXED_WIDTH, FIXED_HEIGHT
         fps = int(self.fps_var.get())
 
         out_raw = self.output_dir_var.get().strip()
@@ -2903,7 +2912,7 @@ def main() -> int:
     parser.add_argument(
         "--resolution",
         choices=["720p", "1080p", "1440p", "4k", "4K", "720p-9x16", "1080p-9x16", "1440p-9x16", "4k-9x16", "9:16"],
-        default="1080p",
+        default="1080p-9x16",
     )
     parser.add_argument("--fps", type=int, choices=[24, 30, 60], default=30)
     parser.add_argument("--detect-duration", action="store_true")
