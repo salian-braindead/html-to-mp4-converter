@@ -39,27 +39,31 @@ from bgm_generator import MOOD_LABELS, detect_script_mood, generate_ambient_bgm
 # ---------------------------------------------------------------------------
 
 APP_NAME = "HTML to MP4 Converter"
-APP_SIZE = "1000x680"
+APP_SIZE = "1040x700"
 
 COLORS = {
-    "bg": "#0B0D12",
-    "surface": "#131720",
-    "surface_alt": "#181E2A",
-    "input_bg": "#1C2230",
-    "border": "#2A3346",
+    "bg": "#090B0F",
+    "surface": "#11151E",
+    "surface_alt": "#161B26",
+    "input_bg": "#181D29",
+    "border": "#232B3B",
+    "border_focus": "#3B82F6",
     "accent": "#3B82F6",
     "accent_hover": "#2563EB",
-    "accent_soft": "#1E3A5F",
+    "accent_soft": "#172554",
     "accent_light": "#60A5FA",
-    "danger": "#EF4444",
-    "danger_hover": "#DC2626",
+    "danger": "#F43F5E",
+    "danger_hover": "#E11D48",
     "success": "#10B981",
+    "success_soft": "#064E3B",
     "warning": "#F59E0B",
-    "text": "#F3F4F6",
-    "text_muted": "#94A3B8",
-    "disabled_bg": "#171C26",
+    "warning_soft": "#451A03",
+    "text": "#F8FAFC",
+    "text_soft": "#CBD5E1",
+    "text_muted": "#7E8BA3",
+    "disabled_bg": "#141821",
     "disabled_fg": "#475569",
-    "log_bg": "#090B10",
+    "log_bg": "#07090D",
 }
 
 RESOLUTIONS: dict[str, tuple[int, int]] = {
@@ -1603,19 +1607,62 @@ def convert_html_to_mp4(
 # ---------------------------------------------------------------------------
 
 
+class ModernProgressBar(tk.Canvas):
+    """Sleek rounded-pill progress bar rendered on a Tkinter Canvas."""
+
+    def __init__(self, parent: tk.Widget, height: int = 12) -> None:
+        super().__init__(
+            parent,
+            height=height,
+            bg=COLORS["surface"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self._value = 0.0
+        self._bar_color = COLORS["accent"]
+        self.bind("<Configure>", lambda _e: self._redraw())
+
+    def set(self, value: float, color: Optional[str] = None) -> None:
+        self._value = max(0.0, min(100.0, float(value)))
+        if color is not None:
+            self._bar_color = color
+        self._redraw()
+
+    def _round_rect(self, x1: float, y1: float, x2: float, y2: float, r: float, fill: str) -> None:
+        if x2 <= x1:
+            return
+        r = min(r, (y2 - y1) / 2, (x2 - x1) / 2)
+        pts = [
+            x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+            x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+            x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+        ]
+        self.create_polygon(pts, smooth=True, fill=fill, outline="")
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        w = max(20, self.winfo_width())
+        h = max(8, self.winfo_height())
+        r = h / 2
+        self._round_rect(0, 0, w, h, r, COLORS["input_bg"])
+        if self._value > 0:
+            fill_w = max(h, (self._value / 100.0) * w)
+            self._round_rect(0, 0, min(w, fill_w), h, r, self._bar_color)
+
+
 class HTMLToMP4App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
 
         self.title(APP_NAME)
         self.geometry(APP_SIZE)
-        self.minsize(880, 620)
+        self.minsize(900, 630)
         self.configure(bg=COLORS["bg"])
 
         # Form state
         self.html_path_var = tk.StringVar()
         self.duration_var = tk.StringVar(value="Auto")
-        self.resolution_var = tk.StringVar(value="1080p (1920×1080)")
+        self.resolution_var = tk.StringVar(value="1080p 9:16 (1080×1920)")
         self.fps_var = tk.StringVar(value="30")
         self.output_dir_var = tk.StringVar(value=str(self._default_output_dir()))
         self.warning_var = tk.StringVar(value="")
@@ -1630,10 +1677,14 @@ class HTMLToMP4App(tk.Tk):
         self.bgm_mood_var = tk.StringVar(value=MOOD_LABELS["auto"])
         self.bgm_vol_var = tk.StringVar(value="Balanced (18%)")
 
-        # Live status state
+        # Live status & quick-stat chips
         self.stage_var = tk.StringVar(value="READY")
         self.pct_var = tk.StringVar(value="0%")
         self.status_var = tk.StringVar(value="Select an HTML file to auto-detect duration and captions.")
+        self.chip_dur_var = tk.StringVar(value="Auto")
+        self.chip_res_var = tk.StringVar(value="1080×1920")
+        self.chip_fps_var = tk.StringVar(value="30 fps")
+        self.chip_caps_var = tk.StringVar(value="0")
 
         self.is_busy = False
         self.cancel_event = threading.Event()
@@ -1641,15 +1692,31 @@ class HTMLToMP4App(tk.Tk):
         self.last_detected_cues: list[dict] = []
         self._last_logged_msg = ""
 
+        # Sync summary chips dynamically
+        self.duration_var.trace_add("write", lambda *_: self._refresh_chips())
+        self.resolution_var.trace_add("write", lambda *_: self._refresh_chips())
+        self.fps_var.trace_add("write", lambda *_: self._refresh_chips())
+
         self._configure_styles()
         self._build_ui()
+        self._refresh_chips()
         self._toggle_tts_controls()
         self._toggle_bgm_controls()
         self._center_window()
 
-        self._append_log("Ready. Video-only & background music work 100% offline.")
+        self._append_log("Studio ready. Video rendering & background music run 100% offline.")
         self._append_log("Neural Hindi voiceover uses edge-tts (internet required when enabled).")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _refresh_chips(self) -> None:
+        dur = self.duration_var.get().strip() or "Auto"
+        self.chip_dur_var.set(f"{dur}s" if dur.replace(".", "", 1).isdigit() else dur)
+        res_key = self.resolution_var.get()
+        if res_key in RESOLUTIONS:
+            w, h = RESOLUTIONS[res_key]
+            self.chip_res_var.set(f"{w}×{h}")
+        self.chip_fps_var.set(f"{self.fps_var.get()} fps")
+        self.chip_caps_var.set(str(len(self.last_detected_cues)))
 
     @staticmethod
     def _default_output_dir() -> Path:
@@ -1694,14 +1761,19 @@ class HTMLToMP4App(tk.Tk):
         self.option_add("*TCombobox*Listbox.font", ("Segoe UI", 9))
 
         style.configure(
-            "Modern.Horizontal.TProgressbar",
-            troughcolor=COLORS["input_bg"],
-            background=COLORS["accent"],
-            bordercolor=COLORS["border"],
-            lightcolor=COLORS["accent_light"],
-            darkcolor=COLORS["accent"],
-            thickness=10,
+            "Dark.Vertical.TScrollbar",
+            background=COLORS["border"],
+            troughcolor=COLORS["log_bg"],
+            bordercolor=COLORS["log_bg"],
+            arrowcolor=COLORS["text_muted"],
+            relief="flat",
         )
+
+    def _set_badge_color(self, fg: str, bg: str, dot: str) -> None:
+        self.header_badge_wrap.configure(bg=bg, highlightbackground=dot)
+        self.header_dot.configure(fg=dot, bg=bg)
+        self.header_badge.configure(fg=fg, bg=bg)
+        self.stage_label.configure(fg=fg)
 
     def _make_button(
         self,
@@ -1738,56 +1810,121 @@ class HTMLToMP4App(tk.Tk):
         btn.bind("<Leave>", lambda _e: btn.configure(bg=bg) if btn["state"] != "disabled" else None)
         return btn
 
-    def _make_card(self, parent: tk.Widget, title: str) -> tk.Frame:
+    def _make_card(self, parent: tk.Widget, title: str, accent: str = COLORS["accent"]) -> tk.Frame:
         outer = tk.Frame(
             parent,
             bg=COLORS["surface"],
             padx=16,
-            pady=13,
+            pady=12,
+            highlightthickness=1,
+            highlightbackground=COLORS["border"],
+        )
+        hdr = tk.Frame(outer, bg=COLORS["surface"])
+        hdr.pack(fill="x", pady=(0, 8))
+        tk.Frame(hdr, bg=accent, width=3, height=13).pack(side="left", padx=(0, 7))
+        tk.Label(
+            hdr,
+            text=title.upper(),
+            font=("Segoe UI", 8, "bold"),
+            fg=COLORS["text_soft"],
+            bg=COLORS["surface"],
+        ).pack(side="left")
+        return outer
+
+    def _make_stat_chip(self, parent: tk.Widget, label: str, var: tk.StringVar) -> tk.Frame:
+        chip = tk.Frame(
+            parent,
+            bg=COLORS["surface_alt"],
+            padx=10,
+            pady=6,
             highlightthickness=1,
             highlightbackground=COLORS["border"],
         )
         tk.Label(
-            outer,
-            text=title.upper(),
-            font=("Segoe UI", 8, "bold"),
-            fg=COLORS["accent_light"],
-            bg=COLORS["surface"],
-        ).pack(anchor="w", pady=(0, 8))
-        return outer
+            chip,
+            text=label.upper(),
+            font=("Segoe UI", 7, "bold"),
+            fg=COLORS["text_muted"],
+            bg=COLORS["surface_alt"],
+        ).pack(anchor="w")
+        tk.Label(
+            chip,
+            textvariable=var,
+            font=("Segoe UI", 9, "bold"),
+            fg=COLORS["text"],
+            bg=COLORS["surface_alt"],
+        ).pack(anchor="w")
+        return chip
 
     def _build_ui(self) -> None:
+        # Top Accent Strip
+        tk.Frame(self, bg=COLORS["accent"], height=2).pack(fill="x")
+
         # Top Header Bar
-        header = tk.Frame(self, bg=COLORS["surface"], padx=24, pady=14, highlightthickness=1, highlightbackground=COLORS["border"])
+        header = tk.Frame(
+            self,
+            bg=COLORS["surface"],
+            padx=24,
+            pady=13,
+            highlightthickness=1,
+            highlightbackground=COLORS["border"],
+        )
         header.pack(fill="x")
 
         left_h = tk.Frame(header, bg=COLORS["surface"])
         left_h.pack(side="left")
+
+        title_row = tk.Frame(left_h, bg=COLORS["surface"])
+        title_row.pack(anchor="w")
         tk.Label(
-            left_h,
+            title_row,
+            text="◆",
+            font=("Segoe UI", 14, "bold"),
+            fg=COLORS["accent_light"],
+            bg=COLORS["surface"],
+        ).pack(side="left", padx=(0, 8))
+        tk.Label(
+            title_row,
             text="HTML to MP4 Converter",
-            font=("Segoe UI", 17, "bold"),
+            font=("Segoe UI", 16, "bold"),
             fg=COLORS["text"],
             bg=COLORS["surface"],
-        ).pack(anchor="w")
+        ).pack(side="left")
+
         tk.Label(
             left_h,
-            text="Auto-duration • Full-timeline caption scan • Neural Hindi voiceover • Mood-matched music",
+            text="Auto-duration • Smart 9:16 crop • Caption sync • Emotional Hindi TTS • Offline music",
             font=("Segoe UI", 8),
             fg=COLORS["text_muted"],
             bg=COLORS["surface"],
-        ).pack(anchor="w", pady=(1, 0))
+        ).pack(anchor="w", pady=(2, 0))
 
-        self.header_badge = tk.Label(
+        # Status Pill Badge with live dot
+        self.header_badge_wrap = tk.Frame(
             header,
+            bg=COLORS["accent_soft"],
+            padx=11,
+            pady=5,
+            highlightthickness=1,
+            highlightbackground=COLORS["accent"],
+        )
+        self.header_badge_wrap.pack(side="right")
+        self.header_dot = tk.Label(
+            self.header_badge_wrap,
+            text="●",
+            font=("Segoe UI", 8),
+            fg=COLORS["accent_light"],
+            bg=COLORS["accent_soft"],
+        )
+        self.header_dot.pack(side="left", padx=(0, 6))
+        self.header_badge = tk.Label(
+            self.header_badge_wrap,
             textvariable=self.stage_var,
             font=("Segoe UI", 8, "bold"),
             fg=COLORS["accent_light"],
             bg=COLORS["accent_soft"],
-            padx=12,
-            pady=5,
         )
-        self.header_badge.pack(side="right")
+        self.header_badge.pack(side="left")
 
         # Body 2-column grid
         body = tk.Frame(self, bg=COLORS["bg"], padx=20, pady=16)
@@ -1915,7 +2052,7 @@ class HTMLToMP4App(tk.Tk):
         action_row.pack(side="bottom", fill="x", pady=(10, 0))
         self.convert_btn = self._make_button(
             action_row,
-            text="CONVERT TO MP4",
+            text="▶  CONVERT TO MP4",
             command=self._on_convert_click,
             bg=COLORS["accent"],
             hover_bg=COLORS["accent_hover"],
@@ -1928,7 +2065,7 @@ class HTMLToMP4App(tk.Tk):
 
         self.open_video_btn = self._make_button(
             action_row,
-            text="Open Video",
+            text="↗  Open Video",
             command=self._open_video,
             bg=COLORS["surface"],
             hover_bg=COLORS["border"],
@@ -2065,8 +2202,18 @@ class HTMLToMP4App(tk.Tk):
 
 
         # --- RIGHT: Live Processing Panel ---
-        proc_card = self._make_card(right_col, "Live Processing")
+        proc_card = self._make_card(right_col, "Live Processing", accent=COLORS["success"])
         proc_card.pack(fill="both", expand=True)
+
+        # Quick Spec Stat Chips
+        chips_grid = tk.Frame(proc_card, bg=COLORS["surface"])
+        chips_grid.pack(fill="x", pady=(0, 10))
+        for i in range(4):
+            chips_grid.columnconfigure(i, weight=1)
+        self._make_stat_chip(chips_grid, "Duration", self.chip_dur_var).grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self._make_stat_chip(chips_grid, "Output", self.chip_res_var).grid(row=0, column=1, sticky="ew", padx=(0, 5))
+        self._make_stat_chip(chips_grid, "Rate", self.chip_fps_var).grid(row=0, column=2, sticky="ew", padx=(0, 5))
+        self._make_stat_chip(chips_grid, "Captions", self.chip_caps_var).grid(row=0, column=3, sticky="ew")
 
         pct_row = tk.Frame(proc_card, bg=COLORS["surface"])
         pct_row.pack(fill="x", pady=(0, 6))
@@ -2088,13 +2235,7 @@ class HTMLToMP4App(tk.Tk):
         )
         self.stage_label.pack(side="right", anchor="s", pady=(0, 8))
 
-        self.progress = ttk.Progressbar(
-            proc_card,
-            orient="horizontal",
-            mode="determinate",
-            maximum=100,
-            style="Modern.Horizontal.TProgressbar",
-        )
+        self.progress = ModernProgressBar(proc_card, height=11)
         self.progress.pack(fill="x", pady=(0, 8))
 
         self.status_label = tk.Label(
@@ -2103,7 +2244,7 @@ class HTMLToMP4App(tk.Tk):
             font=("Segoe UI", 9),
             fg=COLORS["text_muted"],
             bg=COLORS["surface"],
-            wraplength=350,
+            wraplength=360,
             justify="left",
             anchor="w",
         )
@@ -2144,11 +2285,13 @@ class HTMLToMP4App(tk.Tk):
             fg="#CBD5E1",
             relief="flat",
             wrap="word",
-            padx=8,
+            padx=9,
             pady=8,
             state="disabled",
         )
-        scrollbar = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_text.yview)
+        scrollbar = ttk.Scrollbar(
+            log_wrap, orient="vertical", command=self.log_text.yview, style="Dark.Vertical.TScrollbar"
+        )
         self.log_text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
@@ -2175,12 +2318,11 @@ class HTMLToMP4App(tk.Tk):
 
     def _update_progress(self, pct: float, stage: str, message: str) -> None:
         pct_clamped = max(0.0, min(100.0, pct))
-        self.progress["value"] = pct_clamped
+        self.progress.set(pct_clamped, COLORS["accent"])
         self.pct_var.set(f"{int(round(pct_clamped))}%")
         self.stage_var.set(stage)
         self.status_var.set(message)
 
-        # Log every meaningful event without spamming every single frame
         is_frame_tick = message.startswith("Capturing frame ") or message.startswith("Encoding frame ")
         if is_frame_tick:
             if "1 /" in message or "25%)" in message or "50%)" in message or "75%)" in message or "100%)" in message:
@@ -2231,15 +2373,15 @@ class HTMLToMP4App(tk.Tk):
     def _begin_busy(self, cancel_text: str = "CANCEL") -> None:
         self.is_busy = True
         self.cancel_event.clear()
-        self.progress["value"] = 0
+        self.progress.set(0, COLORS["accent"])
         self.pct_var.set("0%")
         self.open_video_btn.configure(state="disabled")
         self._set_controls_enabled(False)
         self.status_label.configure(fg=COLORS["text_muted"])
-        self.stage_label.configure(fg=COLORS["accent_light"])
+        self._set_badge_color(COLORS["accent_light"], COLORS["accent_soft"], COLORS["accent"])
         self.convert_btn.configure(
             state="normal",
-            text=cancel_text,
+            text=f"■  {cancel_text}",
             bg=COLORS["danger"],
             activebackground=COLORS["danger_hover"],
         )
@@ -2249,7 +2391,7 @@ class HTMLToMP4App(tk.Tk):
         self._set_controls_enabled(True)
         self.convert_btn.configure(
             state="normal",
-            text="CONVERT TO MP4",
+            text="▶  CONVERT TO MP4",
             bg=COLORS["accent"],
             activebackground=COLORS["accent_hover"],
         )
@@ -2324,16 +2466,17 @@ class HTMLToMP4App(tk.Tk):
     def _on_auto_detect_done(self, detected_dur: float, cues: list[dict], summary: str) -> None:
         self._end_busy()
         self.duration_var.set(f"{detected_dur:.1f}")
-        self.progress["value"] = 100
+        self.progress.set(100, COLORS["success"])
         self.pct_var.set("100%")
         self.stage_var.set("READY")
-        self.stage_label.configure(fg=COLORS["success"])
+        self._set_badge_color(COLORS["success"], COLORS["success_soft"], COLORS["success"])
         self.status_label.configure(fg=COLORS["success"])
         self.status_var.set(summary)
         self._append_log(f"Timer set automatically to {detected_dur:.1f}s.")
 
         if cues:
             self.last_detected_cues = cues
+            self._refresh_chips()
             self.tts_text_box.configure(state="normal")
             self.tts_text_box.delete("1.0", "end")
             self.tts_text_box.insert("1.0", "\n".join(c["text"] for c in cues))
@@ -2342,6 +2485,7 @@ class HTMLToMP4App(tk.Tk):
             self._append_log(f"Loaded {len(cues)} timed caption(s). Suggested music mood: {MOOD_LABELS[mood]}.")
         else:
             self.last_detected_cues = []
+            self._refresh_chips()
             self._append_log("No caption/subtitle elements detected automatically.")
 
     def _scan_captions_only(self) -> None:
@@ -2388,22 +2532,24 @@ class HTMLToMP4App(tk.Tk):
 
     def _on_caption_scan_done(self, cues: list[dict], duration: float) -> None:
         self._end_busy()
-        self.progress["value"] = 100
+        self.progress.set(100, COLORS["success"] if cues else COLORS["warning"])
         self.pct_var.set("100%")
         if not cues:
             self.stage_var.set("READY")
+            self._set_badge_color(COLORS["warning"], COLORS["warning_soft"], COLORS["warning"])
             self.status_label.configure(fg=COLORS["warning"])
             self.status_var.set(f"No captions found across {duration:.1f}s timeline.")
             return
 
         self.last_detected_cues = cues
+        self._refresh_chips()
         self.tts_enabled_var.set(True)
         self._toggle_tts_controls()
         self.tts_text_box.delete("1.0", "end")
         self.tts_text_box.insert("1.0", "\n".join(c["text"] for c in cues))
         mood = detect_script_mood("\n".join(c["text"] for c in cues))
         self.stage_var.set("READY")
-        self.stage_label.configure(fg=COLORS["success"])
+        self._set_badge_color(COLORS["success"], COLORS["success_soft"], COLORS["success"])
         self.status_label.configure(fg=COLORS["success"])
         self.status_var.set(f"Found {len(cues)} caption(s) across {duration:.1f}s. Mood: {MOOD_LABELS[mood]}.")
         self._append_log(f"Loaded {len(cues)} timed caption(s) into script box.")
@@ -2594,10 +2740,10 @@ class HTMLToMP4App(tk.Tk):
 
     def _on_success(self, output_path: Path, blocked_urls: list[str]) -> None:
         self._end_busy()
-        self.progress["value"] = 100
+        self.progress.set(100, COLORS["success"])
         self.pct_var.set("100%")
         self.stage_var.set("COMPLETE")
-        self.stage_label.configure(fg=COLORS["success"])
+        self._set_badge_color(COLORS["success"], COLORS["success_soft"], COLORS["success"])
         self.last_output_path = output_path
         self.open_video_btn.configure(state="normal", bg=COLORS["success"], fg="#FFFFFF")
         self.status_label.configure(fg=COLORS["success"])
@@ -2611,18 +2757,19 @@ class HTMLToMP4App(tk.Tk):
 
     def _on_cancelled(self) -> None:
         self._end_busy()
-        self.progress["value"] = 0
+        self.progress.set(0, COLORS["warning"])
         self.pct_var.set("0%")
         self.stage_var.set("CANCELLED")
-        self.stage_label.configure(fg=COLORS["warning"])
+        self._set_badge_color(COLORS["warning"], COLORS["warning_soft"], COLORS["warning"])
         self.status_label.configure(fg=COLORS["warning"])
         self.status_var.set("Cancelled by user.")
         self._append_log("Operation cancelled.")
 
     def _on_error(self, error_message: str) -> None:
         self._end_busy()
+        self.progress.set(100, COLORS["danger"])
         self.stage_var.set("ERROR")
-        self.stage_label.configure(fg=COLORS["danger"])
+        self._set_badge_color(COLORS["danger"], "#4C0519", COLORS["danger"])
         self.status_label.configure(fg=COLORS["danger"])
         self.status_var.set(f"Error: {error_message.splitlines()[0]}")
         self._append_log(f"ERROR: {error_message.splitlines()[0]}")
